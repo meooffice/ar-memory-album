@@ -2,13 +2,15 @@ import { useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { supabase, BUCKET } from '../lib/supabase.js'
 import { uploadWithProgress } from '../lib/upload.js'
-import { checkPhoto, checkVideo, readAspect, ext } from '../lib/files.js'
+import { checkPhoto, checkVideo, checkVideoDuration, readAspect, ext } from '../lib/files.js'
 import UploadProgress from './UploadProgress.jsx'
 import { useT } from '../lib/i18n.jsx'
 
 export default function MemoryEditor({ memory, onSaved, onCancel }) {
   const { t } = useT()
   const [title, setTitle] = useState(memory.title)
+  const [summaryTe, setSummaryTe] = useState(memory.summary_te || '')
+  const [summaryEn, setSummaryEn] = useState(memory.summary_en || '')
   const [photo, setPhoto] = useState(null)
   const [video, setVideo] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -18,13 +20,14 @@ export default function MemoryEditor({ memory, onSaved, onCancel }) {
   async function submit(e) {
     e.preventDefault()
     if (!title.trim()) { setError(t('requiredFields')); return }
-    const problem = (photo && checkPhoto(photo, t)) || (video && checkVideo(video, t)) || null
+    const problem = (photo && checkPhoto(photo, t)) || (video && checkVideo(video, t))
+      || (video && (await checkVideoDuration(video, t))) || null
     if (problem) { setError(problem); return }
 
     setBusy(true); setError(''); setProgress(0)
     const base = `${memory.album_id}/${crypto.randomUUID()}`
     const uploaded = []
-    const changes = { title: title.trim() }
+    const changes = { title: title.trim(), summary_te: summaryTe.trim() || null, summary_en: summaryEn.trim() || null }
     const total = (photo?.size || 0) + (video?.size || 0)
     const loaded = { photo: 0, video: 0 }
     const put = async (file, name, contentType) => {
@@ -69,6 +72,14 @@ export default function MemoryEditor({ memory, onSaved, onCancel }) {
       <label className="block">
         <span className="text-sm font-medium">{t('memoryTitle')}</span>
         <input className="input mt-1" value={title} onChange={(e) => setTitle(e.target.value)} />
+      </label>
+      <label className="block">
+        <span className="text-sm font-medium">{t('summaryTm')}</span>
+        <textarea className="input mt-1" rows={4} maxLength={3000} value={summaryTe} onChange={(e) => setSummaryTe(e.target.value)} />
+      </label>
+      <label className="block">
+        <span className="text-sm font-medium">{t('summaryEm')}</span>
+        <textarea className="input mt-1" rows={4} maxLength={3000} value={summaryEn} onChange={(e) => setSummaryEn(e.target.value)} />
       </label>
       <label className="block">
         <span className="text-sm font-medium">{t('newPhotoOptional')}</span>

@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { Volume2, VolumeX, Play, X, RotateCcw, RotateCw, Camera, ChevronRight } from 'lucide-react'
 import { supabase, mediaUrl } from '../lib/supabase.js'
 import { useT } from '../lib/i18n.jsx'
+import MediumToggle from '../components/MediumToggle.jsx'
 
 // Loaded at runtime through the importmap in index.html, so MindAR and this
 // code share one Three.js instance. Do not turn these into normal imports.
@@ -92,7 +93,7 @@ const median = (arr) => {
 
 export default function ARScanner() {
   const { slug } = useParams()
-  const { t } = useT()
+  const { t, lang } = useT()
 
   const containerRef = useRef(null)
   const videoRef = useRef(null)
@@ -389,6 +390,11 @@ export default function ARScanner() {
   const screenPortrait = vp.h >= vp.w
   const rotateHint = frameAspect < 0.9 && screenPortrait ? 'rotateLandscape'
     : frameAspect > 1.1 && !screenPortrait ? 'rotatePortrait' : ''
+  // Summary after the video, in the chosen medium (TM = Telugu, EM = English); falls back to the other one.
+  const mainText = ((lang === 'te' ? current?.summary_te : current?.summary_en) || '').trim()
+  const otherText = ((lang === 'te' ? current?.summary_en : current?.summary_te) || '').trim()
+  const shownSummary = mainText || otherText
+  const summaryFellBack = !mainText && !!otherText
   const softBtn = 'inline-flex items-center justify-center gap-2 rounded-full bg-white/15 px-4 py-3 font-semibold text-white backdrop-blur'
 
   return (
@@ -442,8 +448,19 @@ export default function ARScanner() {
           </button>
         )}
         {phase === 'ended' && (
-          <div className="absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/95 via-black/70 to-transparent p-4 pb-8 pt-16">
-            <div className="mx-auto max-w-sm space-y-3">
+          <div className={`absolute inset-0 z-30 overflow-y-auto px-4 pb-8 pt-20 ${shownSummary ? 'bg-black/85' : 'bg-gradient-to-t from-black/95 via-black/60 to-transparent'}`}>
+            <div className={`mx-auto flex min-h-full max-w-md flex-col gap-4 ${shownSummary ? 'justify-start' : 'justify-end'}`}>
+              {shownSummary && (
+                <section className="rounded-2xl bg-white/10 p-4 backdrop-blur">
+                  <div className="flex items-center justify-between gap-3">
+                    <h2 className="font-display text-lg font-bold">{t('summary')}</h2>
+                    <MediumToggle variant="dark" />
+                  </div>
+                  <p className="mt-1 text-sm text-white/60">{current?.title}</p>
+                  {summaryFellBack && <p className="mt-2 text-xs text-rose-soft">{t('summaryOtherMedium')}</p>}
+                  <p className="mt-3 whitespace-pre-line leading-relaxed">{shownSummary}</p>
+                </section>
+              )}
               {next && (
                 <button onClick={() => openMemory(next, false)}
                   className="flex w-full items-center gap-3 rounded-2xl bg-white/15 p-2 pr-3 text-left backdrop-blur">

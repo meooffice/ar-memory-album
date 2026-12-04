@@ -4,7 +4,8 @@ import { Loader2, Pencil } from 'lucide-react'
 import { supabase, mediaUrl, BUCKET } from '../../lib/supabase.js'
 import { useT } from '../../lib/i18n.jsx'
 import { uploadWithProgress } from '../../lib/upload.js'
-import { MB, ext, readAspect, checkPhoto, checkVideo } from '../../lib/files.js'
+import { buildMindFile } from '../../lib/compileTargets.js'
+import { MB, ext, readAspect, checkPhoto, checkVideo, checkVideoDuration } from '../../lib/files.js'
 import UploadProgress from '../../components/UploadProgress.jsx'
 import MemoryEditor from '../../components/MemoryEditor.jsx'
 import QrCard from '../../components/QrCard.jsx'
@@ -29,6 +30,8 @@ export default function AlbumManage() {
   const [photo, setPhoto] = useState(null)
   const [video, setVideo] = useState(null)
   const [slotInput, setSlotInput] = useState('')
+  const [summaryTe, setSummaryTe] = useState('')
+  const [summaryEn, setSummaryEn] = useState('')
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState(0)
   const [msg, setMsg] = useState({ type: '', text: '' })
@@ -40,6 +43,12 @@ export default function AlbumManage() {
   const [targetProgress, setTargetProgress] = useState(0)
   const [targetMsg, setTargetMsg] = useState({ type: '', text: '' })
   const targetFormRef = useRef(null)
+
+  // automatic .mind build
+  const [building, setBuilding] = useState(false)
+  const [buildPercent, setBuildPercent] = useState(0)
+  const [buildLabel, setBuildLabel] = useState('')
+  const [buildMsg, setBuildMsg] = useState({ type: '', text: '' })
 
   const load = useCallback(async () => {
     const { data: a } = await supabase.from('albums').select('*').eq('id', id).maybeSingle()
@@ -58,7 +67,7 @@ export default function AlbumManage() {
   }, [albumId])
 
   // Warn before closing the tab while an upload is running.
-  const uploading = busy || targetBusy
+  const uploading = busy || targetBusy || building
   useEffect(() => {
     if (!uploading) return
     const warn = (e) => { e.preventDefault(); e.returnValue = '' }
@@ -88,7 +97,7 @@ export default function AlbumManage() {
     e.preventDefault()
     if (!targetFile) return
     if (ext(targetFile) !== 'mind') { setTargetMsg({ type: 'error', text: `${t('wrongType')} ${targetFile.name}` }); return }
-    if (targetFile.size > 10 * MB) { setTargetMsg({ type: 'error', text: `${t('fileTooBig')} ${targetFile.name}` }); return }
+    if (targetFile.size > 50 * MB) { setTargetMsg({ type: 'error', text: `${t('fileTooBig')} ${targetFile.name}` }); return }
     setTargetBusy(true); setTargetProgress(0); setTargetMsg({ type: '', text: '' })
     try {
       // A new file name each time avoids stale cached copies.
@@ -110,6 +119,57 @@ export default function AlbumManage() {
     }
   }
 
+  async function buildTarget() {
+    if (memories.length === 0) { setBuildMsg({ type: 'error', text: t('buildNeedPhotos') }); return }
+    setBuilding(true); setBuildPercent(0); setBuildMsg({ type: '', text: '' })
+    let wakeLock = null
+    let newPath = null
+    try {
+      try { wakeLock = await navigator.wakeLock?.request('screen') } catch { /* optional */ }
+
+      // Compile in the order of the photo numbers; the numbers are then renumbered 1, 2, 3 … to match.
+      const ordered = [...memories]
+      const lowMemory = navigator.deviceMemory && navigator.deviceMemory <= 2
+      const buffer = await buildMindFile(ordered.map((m) => mediaUrl(m.photo_path)), {
+        batchSize: lowMemory ? 2 : 4,
+        onProgress: (f) => setBuildPercent(Math.round(f * 85)),
+        onStage: ({ stage, done, total, batch, batches }) => setBuildLabel(
+          stage === 'loading' ? `${t('buildLoading')} ${done}/${total}` : `${t('buildCompiling')} (${batch}/${batches})`,
+        ),
+      })
+      if (buffer.byteLength > 50 * MB) throw new Error(t('buildTooBig'))
+
+      setBuildLabel(t('uploading'))
+      const file = new File([buffer], 'targets.mind', { type: 'application/octet-stream' })
+      newPath = `${id}/album-${crypto.randomUUID()}.mind`
+      await uploadWithProgress(newPath, file, {
+        contentType: 'application/octet-stream',
+        onProgress: (f) => setBuildPercent(85 + Math.round(f * 13)),
+      })
+      const { error: upErr } = await supabase.from('albums')
+        .update({ target_path: newPath, updated_at: new Date().toISOString() }).eq('id', id)
+      if (upErr) throw upErr
+
+      const changes = ordered.map((m, i) => (m.target_index === i ? null : supabase.from('memories').update({ target_index: i }).eq('id', m.id)))
+      const results = await Promise.all(changes.filter(Boolean))
+      const failed = results.find((r) => r.error)
+      if (failed) throw failed.error
+
+      if (album?.target_path) await supabase.storage.from(BUCKET).remove([album.target_path])
+      newPath = null
+      setBuildPercent(100)
+      setBuildMsg({ type: 'ok', text: t('buildDone') })
+      load()
+    } catch (err) {
+      console.error(err)
+      if (newPath) await supabase.storage.from(BUCKET).remove([newPath])
+      setBuildMsg({ type: 'error', text: `${t('buildFailed')} (${err.message || ''})` })
+    } finally {
+      try { await wakeLock?.release() } catch { /* ignore */ }
+      setBuilding(false)
+    }
+  }
+
   function validate() {
     if (memories.length >= MAX) return t('maxMemories')
     if (!title.trim() || !photo || !video) return t('requiredFields')
@@ -120,7 +180,7 @@ export default function AlbumManage() {
 
   async function submit(e) {
     e.preventDefault()
-    const problem = validate()
+    const problem = validate() || (await checkVideoDuration(video, t))
     if (problem) { setMsg({ type: 'error', text: problem }); return }
     setBusy(true); setMsg({ type: '', text: '' })
 
@@ -148,10 +208,11 @@ export default function AlbumManage() {
       const { error } = await supabase.from('memories').insert({
         album_id: id, title: title.trim(), photo_path, video_path,
         target_index: parseInt(slotValue, 10) - 1, aspect,
+        summary_te: summaryTe.trim() || null, summary_en: summaryEn.trim() || null,
       })
       if (error) throw error
       setMsg({ type: 'ok', text: t('uploaded') })
-      setTitle(''); setPhoto(null); setVideo(null); setSlotInput(''); memFormRef.current?.reset()
+      setTitle(''); setPhoto(null); setVideo(null); setSlotInput(''); setSummaryTe(''); setSummaryEn(''); memFormRef.current?.reset()
       load()
     } catch (err) {
       console.error(err)
@@ -195,26 +256,46 @@ export default function AlbumManage() {
 
       <QrCard album={album} />
 
-      <form ref={targetFormRef} onSubmit={uploadTarget} className="mt-8 bg-white rounded-2xl p-5 shadow-sm space-y-3">
+      <section className="mt-8 bg-white rounded-2xl p-5 shadow-sm space-y-3">
         <h2 className="text-xl font-bold">{t('albumTarget')}</h2>
-        <p className="text-sm text-ink/60">{t('albumTargetHint')}</p>
-        <p className="text-sm text-ink/60">{t('recompileHint')}</p>
+        <p className="text-sm text-ink/60">{t('buildHint')}</p>
         <p className={album.target_path ? 'text-green-700' : 'text-rose-deep'}>
           {album.target_path ? t('targetReady') : t('targetMissing')}
         </p>
-        <input className="input" type="file" accept=".mind" onChange={(e) => setTargetFile(e.target.files[0] || null)} />
-        {targetBusy && <UploadProgress percent={targetProgress} label={t('uploading')} />}
-        {targetMsg.type === 'error' && <p role="alert" className="text-rose-deep">{targetMsg.text}</p>}
-        <button className="btn" disabled={targetBusy || !targetFile}>
-          {targetBusy && <Loader2 size={18} className="animate-spin" aria-hidden="true" />}{t('uploadTarget')}
+        {building && <UploadProgress percent={buildPercent} label={buildLabel} />}
+        {buildMsg.text && <p role="alert" className={buildMsg.type === 'ok' ? 'text-green-700' : 'text-rose-deep'}>{buildMsg.text}</p>}
+        <button type="button" onClick={buildTarget} disabled={building || targetBusy || memories.length === 0} className="btn">
+          {building && <Loader2 size={18} className="animate-spin" aria-hidden="true" />}{t('buildTarget')}
         </button>
-      </form>
+
+        <details className="pt-2">
+          <summary className="cursor-pointer text-sm font-medium">{t('manualTarget')}</summary>
+          <form ref={targetFormRef} onSubmit={uploadTarget} className="mt-3 space-y-3">
+            <p className="text-sm text-ink/60">{t('albumTargetHint')}</p>
+            <input className="input" type="file" accept=".mind" onChange={(e) => setTargetFile(e.target.files[0] || null)} />
+            {targetBusy && <UploadProgress percent={targetProgress} label={t('uploading')} />}
+            {targetMsg.type === 'error' && <p role="alert" className="text-rose-deep">{targetMsg.text}</p>}
+            <button className="btn" disabled={targetBusy || building || !targetFile}>
+              {targetBusy && <Loader2 size={18} className="animate-spin" aria-hidden="true" />}{t('uploadTarget')}
+            </button>
+          </form>
+        </details>
+      </section>
 
       <form ref={memFormRef} onSubmit={submit} className="mt-8 bg-white rounded-2xl p-5 shadow-sm space-y-4">
         <h2 className="text-xl font-bold">{t('addMemory')}</h2>
         <label className="block">
           <span className="text-sm font-medium">{t('memoryTitle')}</span>
           <input className="input mt-1" value={title} onChange={(e) => setTitle(e.target.value)} />
+        </label>
+        <label className="block">
+          <span className="text-sm font-medium">{t('summaryTm')}</span>
+          <textarea className="input mt-1" rows={4} maxLength={3000} value={summaryTe} onChange={(e) => setSummaryTe(e.target.value)} />
+        </label>
+        <label className="block">
+          <span className="text-sm font-medium">{t('summaryEm')}</span>
+          <textarea className="input mt-1" rows={4} maxLength={3000} value={summaryEn} onChange={(e) => setSummaryEn(e.target.value)} />
+          <span className="mt-1 block text-sm text-ink/60">{t('summaryHint')}</span>
         </label>
         <label className="block">
           <span className="text-sm font-medium">{t('slotLabel')}</span>
@@ -243,7 +324,10 @@ export default function AlbumManage() {
           <li key={m.id} className="bg-white rounded-2xl p-3 shadow-sm">
             <div className="flex items-center gap-3">
               <img src={mediaUrl(m.photo_path)} alt="" className="h-16 w-16 rounded-lg object-cover" />
-              <p className="flex-1 font-bold">{m.title}</p>
+              <div className="flex-1">
+                <p className="font-bold">{m.title}</p>
+                <p className="text-xs text-ink/60">TM {m.summary_te ? '✓' : '–'} · EM {m.summary_en ? '✓' : '–'}</p>
+              </div>
               <label className="text-sm">
                 <span className="sr-only">{t('slotShort')}</span>
                 <input key={`${m.id}-${m.target_index}`} className="input !w-16 !px-2 !py-1.5 text-center" type="number" min="1" max={MAX}

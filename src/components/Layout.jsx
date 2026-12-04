@@ -3,9 +3,10 @@ import { Link, Outlet } from 'react-router-dom'
 import { Images } from 'lucide-react'
 import { useT } from '../lib/i18n.jsx'
 import { useAuth } from '../lib/auth.jsx'
+import MediumToggle from './MediumToggle.jsx'
 
 export default function Layout() {
-  const { t, lang, setLang } = useT()
+  const { t } = useT()
   const { session, isAdmin, signOut } = useAuth()
   const [installEvent, setInstallEvent] = useState(null)
 
@@ -39,14 +40,7 @@ export default function Layout() {
             {session
               ? <button onClick={signOut} className="px-3 py-1.5 rounded-full hover:bg-rose-soft">{t('logout')}</button>
               : <Link to="/login" className="px-3 py-1.5 rounded-full hover:bg-rose-soft">{t('login')}</Link>}
-            <div className="flex rounded-full p-0.5 bg-rose-soft" role="group" aria-label="Language">
-              {[['te', 'తెలుగు'], ['en', 'EN']].map(([code, label]) => (
-                <button key={code} onClick={() => setLang(code)} aria-pressed={lang === code}
-                  className={`px-3 py-1 rounded-full text-sm font-medium ${lang === code ? 'bg-rose text-white' : 'text-ink'}`}>
-                  {label}
-                </button>
-              ))}
-            </div>
+            <MediumToggle />
           </nav>
         </div>
       </header>
